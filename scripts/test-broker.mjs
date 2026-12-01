@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrokerClient } from "../lib/broker-client.js";
-import { isNamedPipePath, pidPath, socketPath } from "../lib/paths.js";
+import { isNamedPipePath, pidPath, runEventsPath, socketPath } from "../lib/paths.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MOCK_BIN = join(__dirname, "mock-acp-server.mjs");
@@ -182,9 +182,43 @@ async function runTests() {
 			`最终结果应来自回退模型: ${fbRes.result.finalText}`,
 		);
 
+		// 4.5 验证只读权限模式透传 + 逐条事件 jsonl 落盘在 Broker 重启后仍可完整回放
+		const roRun = await client2.streamRun({
+			dshSessionId: "dsh-readonly-1",
+			cwd: process.cwd(),
+			promptBlocks: [{ type: "text", text: "[NEED_PERMISSION][NEED_PERMISSION_READ] inspect" }],
+			permissionMode: "read_only",
+			binary: MOCK_BIN,
+		});
+		assert.equal(roRun.status, "completed");
+		assert.ok(roRun.result.finalText.includes("permission:reject_once"), roRun.result.finalText);
+		assert.ok(roRun.result.finalText.includes("read_perm:allow_once"), roRun.result.finalText);
+		assert.ok(roRun.result.finalText.includes("mode=plan"), roRun.result.finalText);
+		assert.ok(existsSync(runEventsPath(roRun.runId)), "应为运行创建持久化 events/<runId>.jsonl");
+
+		// 主动关闭 Broker 再重新拉起，验证重启后仍能按 afterSeq 回放历史事件
+		await client2.request("broker/shutdown", {}, { timeoutMs: 2000 });
+		await new Promise((r) => setTimeout(r, 250));
+		const clientAfterRestart = new BrokerClient({ env: { DSH_AGY_BROKER_IDLE_MS: "1200" } });
+		await clientAfterRestart.ensureBroker();
+		const replayedAfterRestart = [];
+		const replayDone = await clientAfterRestart.subscribeRun(roRun.runId, {
+			afterSeq: 0,
+			onEvent: (data, seq) => replayedAfterRestart.push({ seq, data }),
+		});
+		assert.equal(replayDone.status, "completed");
+		assert.ok(
+			replayedAfterRestart.some((e) => e.data?.kind === "thought"),
+			"Broker 重启后应从 events/<runId>.jsonl 完整回放 thought 事件",
+		);
+		assert.ok(
+			replayedAfterRestart.some((e) => e.data?.kind === "text"),
+			"Broker 重启后应从 events/<runId>.jsonl 完整回放 text 事件",
+		);
+
 		// 5. 空闲超期自动优雅退出（DSH_AGY_BROKER_IDLE_MS = 1200）
 		await new Promise((r) => setTimeout(r, 2200));
-		assert.equal(await client2.pingIfRunning(500), null, "空闲超期后 Broker 应自动退出");
+		assert.equal(await clientAfterRestart.pingIfRunning(500), null, "空闲超期后 Broker 应自动退出");
 		if (!isNamedPipePath(socketPath())) {
 			assert.equal(existsSync(socketPath()), false, "Broker 自动退出后应清理 broker.sock");
 		}

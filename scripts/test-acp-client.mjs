@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { chmodSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { AcpClient } from "../lib/acp-client.js";
-import { AcpConnectionPool, applyModelAndEffort, pickClosestThoughtLevel } from "../lib/acp-pool.js";
+import { AcpClient, decidePermissionOutcome } from "../lib/acp-client.js";
+import { AcpConnectionPool, applyModelAndEffort, applyPermissionMode, pickClosestThoughtLevel } from "../lib/acp-pool.js";
 import { isNamedPipePath, resolveAgyBinary, socketPath } from "../lib/paths.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -60,7 +60,7 @@ async function runTests() {
 	assert.ok(msgText.includes("model=gemini-4-hydrogen-high"), `模型应切换生效: ${msgText}`);
 	assert.ok(msgText.includes("effort=xhigh"), `思考强度应切换生效: ${msgText}`);
 
-	// 3. session/request_permission 自动放行（优先 allow_always）与未知请求 -32601
+	// 3. session/request_permission 权限策略（优先 allow_once 而非无脑 allow_always；只读/plan 拒绝执行）与未知请求 -32601
 	const permUpdates = [];
 	await client.prompt(
 		sessionMeta.sessionId,
@@ -71,8 +71,48 @@ async function runTests() {
 		.filter((u) => u.sessionUpdate === "agent_message_chunk")
 		.map((u) => u.content?.text ?? "")
 		.join("");
-	assert.ok(permText.includes("permission:allow_always"), `应优先选 allow_always: ${permText}`);
+	assert.ok(permText.includes("permission:allow_once"), `bypass 兜底应优先 allow_once 而非 allow_always: ${permText}`);
 	assert.ok(permText.includes("unknown_err:-32601"), `未知请求应回复 -32601: ${permText}`);
+
+	// 切换为只读/plan 权限策略后：应下发 session/set_mode(plan)，拒绝 execute，放行 read
+	await applyPermissionMode(client, sessionMeta.sessionId, sessionMeta, "read_only");
+	const roUpdates = [];
+	await client.prompt(
+		sessionMeta.sessionId,
+		[{ type: "text", text: "[NEED_PERMISSION][NEED_PERMISSION_READ] ro check" }],
+		(upd) => roUpdates.push(upd),
+	);
+	const roText = roUpdates
+		.filter((u) => u.sessionUpdate === "agent_message_chunk")
+		.map((u) => u.content?.text ?? "")
+		.join("");
+	assert.ok(roText.includes("permission:reject_once"), `read_only 必须拒绝执行类权限: ${roText}`);
+	assert.ok(roText.includes("read_perm:allow_once"), `read_only 应放行只读权限: ${roText}`);
+	assert.ok(roText.includes("mode=plan"), `read_only 应设置 ACP mode=plan: ${roText}`);
+
+	// 纯函数权限决策校验
+	const acceptEditsExec = decidePermissionOutcome(
+		{ toolCall: { kind: "execute", name: "run_command" }, options: [{ optionId: "reject_once", kind: "reject_once" }, { optionId: "allow_once", kind: "allow_once" }] },
+		"accept_edits",
+	);
+	assert.equal(acceptEditsExec.outcome.optionId, "reject_once");
+
+	// 单行帧上限防御测试（maxLineBytes=2048，4KB 超大行应被安全丢弃且不影响后续正常响应）
+	const guardedClient = new AcpClient({ binary: MOCK_BIN, maxLineBytes: 2048 });
+	await guardedClient.initialize();
+	const guardedSess = await guardedClient.newSession(process.cwd());
+	const guardedUpdates = [];
+	const guardedRes = await guardedClient.prompt(
+		guardedSess.sessionId,
+		[{ type: "text", text: "[OVERSIZED_LINE] still alive" }],
+		(u) => guardedUpdates.push(u),
+	);
+	assert.equal(guardedRes.stopReason, "end_turn", "丢弃超长帧后后续正常响应应照常完成");
+	assert.ok(
+		guardedUpdates.some((u) => u.sessionUpdate === "agent_message_chunk" && (u.content?.text ?? "").includes("still alive")),
+		"超长帧之后的消息应正常解析",
+	);
+	await guardedClient.dispose();
 
 	// 4. session/cancel 优雅中断
 	const ac = new AbortController();
@@ -97,12 +137,18 @@ async function runTests() {
 	// 6. AcpConnectionPool 热连接复用、并发初始化去重、probe 缓存、崩溃后自动重建
 	const pool = new AcpConnectionPool();
 	const [e1, e2] = await Promise.all([
-		pool.acquire({ binary: MOCK_BIN }),
-		pool.acquire({ binary: MOCK_BIN }),
+		pool.acquire({ binary: MOCK_BIN, skipPermissions: true }),
+		pool.acquire({ binary: MOCK_BIN, skipPermissions: true }),
 	]);
 	assert.strictEqual(e1, e2, "并发同指纹 acquire 应复用同一个热连接实例");
 	assert.equal(e1.client.pid, e2.client.pid);
 	assert.equal(pool.size, 1);
+
+	// 权限级别不同时不应混用同一个进程
+	const eRestricted = await pool.acquire({ binary: MOCK_BIN, skipPermissions: false });
+	assert.notEqual(eRestricted.client.pid, e1.client.pid, "skipPermissions 不同应隔离独立 ACP 进程");
+	await pool.clear({ force: true });
+	const e1Fresh = await pool.acquire({ binary: MOCK_BIN, skipPermissions: true });
 
 	const probeRes = await pool.probe({ binary: MOCK_BIN });
 	assert.equal(probeRes.exists, true);
@@ -112,15 +158,15 @@ async function runTests() {
 	assert.ok(probeRes.thoughtLevels.length === 4);
 
 	// 触发连接崩溃并验证池自动重建新进程
-	const oldPid = e1.client.pid;
-	const crashSession = await e1.client.newSession(process.cwd());
+	const oldPid = e1Fresh.client.pid;
+	const crashSession = await e1Fresh.client.newSession(process.cwd());
 	await assert.rejects(
-		() => e1.client.prompt(crashSession.sessionId, [{ type: "text", text: "[CRASH]" }], () => {}),
+		() => e1Fresh.client.prompt(crashSession.sessionId, [{ type: "text", text: "[CRASH]" }], () => {}),
 		/退出|ACP/,
 	);
 	// 等待 exit 事件回调清理
 	await new Promise((r) => setTimeout(r, 100));
-	const e3 = await pool.acquire({ binary: MOCK_BIN });
+	const e3 = await pool.acquire({ binary: MOCK_BIN, skipPermissions: true });
 	assert.notEqual(e3.client.pid, oldPid, "崩溃后应自动重建新的 ACP 进程");
 
 	// 思考强度降级辅助测试

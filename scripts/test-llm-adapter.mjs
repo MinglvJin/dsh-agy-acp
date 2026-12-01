@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { AgyAcpLlmAdapter, buildAcpPromptBlocks, extractLatestUserMessages } from "../lib/agy-llm-adapter.js";
+import {
+	AgyAcpLlmAdapter,
+	buildAcpPromptBlocks,
+	extractLatestUserMessages,
+	resolveEffectivePermissionMode,
+	syncRecoveredRunToChildSession,
+} from "../lib/agy-llm-adapter.js";
 
 async function collectStream(iterable) {
 	const chunks = [];
@@ -189,6 +195,102 @@ async function runTests() {
 		.map((c) => c.text)
 		.join("");
 	assert.equal(fallbackText, "（agy 已完成操作）");
+
+	// 7. 父会话 sandboxPolicy / planMode 权限收紧测试
+	assert.equal(
+		resolveEffectivePermissionMode("bypass_permissions", { parentPlanMode: true }),
+		"plan",
+		"父会话开启 planMode 时必须收紧为 plan",
+	);
+	assert.equal(
+		resolveEffectivePermissionMode("bypass_permissions", { parentSandboxMode: "read-only" }),
+		"read_only",
+		"父会话处于 read-only 沙箱时必须收紧为 read_only",
+	);
+	assert.equal(
+		resolveEffectivePermissionMode("bypass_permissions", { parentSandboxMode: "workspace-write" }),
+		"accept_edits",
+		"父会话处于 workspace-write 沙箱时应收紧为 accept_edits",
+	);
+	assert.equal(
+		resolveEffectivePermissionMode("bypass_permissions", { parentSandboxMode: "danger-full-access" }),
+		"bypass_permissions",
+	);
+
+	// 验证动态父会话策略透传给 Broker
+	allowedSessions.set("sub-sess-ro", {
+		cwd: "/tmp/ro",
+		parentId: "main-ro",
+		parentSandboxMode: "read-only",
+		parentPlanMode: false,
+	});
+	await collectStream(
+		adapter.stream({
+			sessionId: "sub-sess-ro",
+			messages: [{ role: "user", content: [{ type: "text", text: "只读检查" }] }],
+		}),
+	);
+	assert.equal(capturedStarts.at(-1).permissionMode, "read_only", "stream() 必须把收紧后的 permissionMode 传给 Broker");
+
+	// 8. 重启恢复补齐子代理 DSH Session JSONL 历史（未闭环 turn + 已中断 turn + 幂等）
+	const openSession = {
+		events: [
+			{ type: "turn/start", data: { turn: 1 } },
+			{ type: "step/start", data: { turn: 1, step: 1 } },
+		],
+		append(type, data) {
+			this.events.push({ type, data });
+		},
+	};
+	const fakeCreateAssistant = (input) => ({ role: "assistant", ...input });
+	const synced1 = syncRecoveredRunToChildSession({
+		session: openSession,
+		run: { status: "completed", finalText: "补齐完成正文", usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } },
+		events: [
+			{ kind: "thought", text: "后台思考过程" },
+			{ kind: "tool_start", name: "run_command", inputSummary: "ls" },
+			{ kind: "tool_end", name: "run_command", status: "completed", outputSummary: "exit=0" },
+			{ kind: "text", text: "补齐完成正文" },
+		],
+		createAssistantMessageFn: fakeCreateAssistant,
+	});
+	assert.equal(synced1, true, "未闭环 turn 应成功补齐");
+	assert.equal(openSession.events.at(-1).type, "turn/end");
+	assert.equal(openSession.events.at(-1).data.reason.kind, "completed");
+	const appendedMsg = openSession.events.find((e) => e.type === "assistant/message");
+	assert.ok(appendedMsg.data.message.content.some((b) => b.type === "reasoning" && b.text.includes("后台思考过程")));
+	assert.ok(appendedMsg.data.message.content.some((b) => b.type === "text" && b.text === "补齐完成正文"));
+
+	// 再次补齐同一结果应幂等跳过
+	const syncedDup = syncRecoveredRunToChildSession({
+		session: openSession,
+		run: { status: "completed", finalText: "补齐完成正文" },
+		events: [{ kind: "text", text: "补齐完成正文" }],
+		createAssistantMessageFn: fakeCreateAssistant,
+	});
+	assert.equal(syncedDup, false, "重复补齐应保持幂等不重复写入");
+
+	// 已由 interruptedTurnClosers 闭合的会话应开启新 turn 补齐
+	const interruptedSession = {
+		events: [
+			{ type: "turn/start", data: { turn: 1 } },
+			{ type: "step/start", data: { turn: 1, step: 1 } },
+			{ type: "step/end", data: { turn: 1, step: 1 } },
+			{ type: "turn/end", data: { turn: 1, reason: { kind: "interrupted" } } },
+		],
+		append(type, data) {
+			this.events.push({ type, data });
+		},
+	};
+	const synced2 = syncRecoveredRunToChildSession({
+		session: interruptedSession,
+		run: { status: "completed", finalText: "恢复后的结果" },
+		events: [],
+		createAssistantMessageFn: fakeCreateAssistant,
+	});
+	assert.equal(synced2, true);
+	assert.ok(interruptedSession.events.some((e) => e.type === "turn/start" && e.data.turn === 2));
+	assert.equal(interruptedSession.events.at(-1).type, "turn/end");
 
 	console.log("test-llm-adapter.mjs 全部通过!");
 }

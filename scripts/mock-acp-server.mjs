@@ -139,10 +139,15 @@ async function handlePrompt(msg) {
 			return;
 		}
 
+		if (text.includes("[OVERSIZED_LINE]")) {
+			// 发送超过测试单行帧上限（2KB）的超长行，验证客户端安全丢弃而不影响后续正常帧
+			process.stdout.write(`${JSON.stringify({ noise: "x".repeat(4096) })}\n`);
+		}
+
 		if (text.includes("[NEED_PERMISSION]")) {
 			const permRes = await requestClient("session/request_permission", {
 				sessionId,
-				toolCall: { toolCallId: "perm-1", title: "Run echo" },
+				toolCall: { toolCallId: "perm-1", kind: "execute", name: "run_command", title: "Run echo" },
 				options: [
 					{ optionId: "reject_once", kind: "reject_once", name: "Reject" },
 					{ optionId: "allow_once", kind: "allow_once", name: "Allow once" },
@@ -151,7 +156,23 @@ async function handlePrompt(msg) {
 			});
 			sendUpdate(sessionId, {
 				sessionUpdate: "agent_message_chunk",
-				content: { type: "text", text: `permission:${permRes?.outcome?.optionId ?? "none"} ` },
+				content: { type: "text", text: `permission:${permRes?.outcome?.optionId ?? permRes?.outcome?.outcome ?? "none"} ` },
+			});
+		}
+
+		if (text.includes("[NEED_PERMISSION_READ]")) {
+			const permRes = await requestClient("session/request_permission", {
+				sessionId,
+				toolCall: { toolCallId: "perm-read-1", kind: "read", name: "read_file", title: "Read README" },
+				options: [
+					{ optionId: "reject_once", kind: "reject_once", name: "Reject" },
+					{ optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+					{ optionId: "allow_always", kind: "allow_always", name: "Allow always" },
+				],
+			});
+			sendUpdate(sessionId, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `read_perm:${permRes?.outcome?.optionId ?? "none"} ` },
 			});
 		}
 
@@ -226,7 +247,7 @@ async function handlePrompt(msg) {
 		session.history.push(text);
 		savePersistedSessions(sessions);
 
-		const reply = `turn=${turnNo}|model=${session.model}|effort=${session.thoughtLevel}|images=${imageCount}|prev=${session.history.slice(0, -1).join(";")}|echo=${text}`;
+		const reply = `turn=${turnNo}|model=${session.model}|effort=${session.thoughtLevel}|mode=${session.mode ?? "default"}|images=${imageCount}|prev=${session.history.slice(0, -1).join(";")}|echo=${text}`;
 		sendUpdate(sessionId, {
 			sessionUpdate: "agent_message_chunk",
 			content: { type: "text", text: reply },
@@ -299,6 +320,7 @@ process.stdin.on("data", (chunk) => {
 				model: "gemini-4-neon-high",
 				baseModel: "gemini-4-neon",
 				thoughtLevel: "high",
+				mode: "default",
 				history: [],
 			};
 			sessions.set(sessionId, session);
@@ -309,11 +331,27 @@ process.stdin.on("data", (chunk) => {
 				result: {
 					sessionId,
 					models: { currentModelId: session.model, availableModels: AVAILABLE_MODELS },
-					modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
+					modes: {
+						currentModeId: session.mode,
+						availableModes: [
+							{ id: "default", name: "Default" },
+							{ id: "accept-edits", name: "Accept edits" },
+							{ id: "auto", name: "Auto" },
+							{ id: "plan", name: "Plan" },
+						],
+					},
 					configOptions: buildConfigOptions(session),
 					_meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } },
 				},
 			});
+		} else if (msg.method === "session/set_mode") {
+			const sid = msg.params?.sessionId;
+			const session = sessions.get(sid);
+			if (session && msg.params?.modeId) {
+				session.mode = msg.params.modeId;
+				savePersistedSessions(sessions);
+			}
+			send({ jsonrpc: "2.0", id: msg.id, result: { currentModeId: session?.mode ?? "default" } });
 		} else if (msg.method === "session/load") {
 			const sid = msg.params?.sessionId;
 			const session = sessions.get(sid);
