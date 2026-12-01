@@ -1,0 +1,4 @@
+# 注册 Antigravity ACP 原生子代理插件
+- insert:
+    - id: subagent-agy-acp
+      name: 'dsh-agy-acp'

@@ -1,0 +1,5 @@
+node_modules/
+lib/client.raw.cjs
+*.tgz
+.DS_Store
+Thumbs.db

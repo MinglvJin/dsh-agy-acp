@@ -1,0 +1,66 @@
+{
+  "name": "dsh-agy-acp",
+  "version": "0.1.0",
+  "description": "通过官方 agy acp 协议将本机 Antigravity 集成到 DeepSeek Harness 作为原生一等公民子代理（复用 DSH 原生展示与管理部件，支持常驻连接池、多轮协作、多模态与重启不断开）。",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/*.js",
+    "src/*.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build-client.mjs",
+    "test": "node scripts/test-acp-client.mjs && node scripts/test-broker.mjs && node scripts/test-llm-adapter.mjs",
+    "test:live": "node scripts/test-live.mjs"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-subagent",
+    "deepseek-harness",
+    "antigravity",
+    "agy",
+    "acp"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/MinglvJin/dsh-agy-acp.git"
+  },
+  "homepage": "https://github.com/MinglvJin/dsh-agy-acp#readme",
+  "bugs": {
+    "url": "https://github.com/MinglvJin/dsh-agy-acp/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-attachment": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-session": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-subagent": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-tool-subagent": ">=0.2.1-rc.2 <0.3.0",
+    "@deepseek-ai/schemastery": "^3.18.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "react": "^18.2.0"
+  }
+}
