@@ -1,6 +1,7 @@
 {
-  "name": "dsh-agy-acp",
+  "name": "@ander_kim/dsh-agy-acp",
   "version": "0.1.0",
+  "author": "ander_kim <Minglv_Jin@163.com>",
   "description": "通过官方 agy acp 协议将本机 Antigravity 集成到 DeepSeek Harness 作为原生一等公民子代理（复用 DSH 原生展示与管理部件，支持常驻连接池、多轮协作、多模态与重启不断开）。",
   "type": "module",
   "main": "./lib/index.js",
@@ -17,6 +18,9 @@
     "README.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -28,7 +32,8 @@
   "scripts": {
     "build": "node scripts/build-client.mjs",
     "test": "node scripts/test-acp-client.mjs && node scripts/test-broker.mjs && node scripts/test-llm-adapter.mjs",
-    "test:live": "node scripts/test-live.mjs"
+    "test:live": "node scripts/test-live.mjs",
+    "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
     "dsh-plugin",

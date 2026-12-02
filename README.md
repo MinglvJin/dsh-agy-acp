@@ -33,9 +33,15 @@
 - `lib/index.js`：插件入口（`Config`、`AgyContinuableProvider`、`ToolSubagentPlugin`、`/sub_agy`、重启恢复、RPC）
 - `src/client.js` / `lib/client.js`：极简设置页
 
-## 源码安装
+## 安装
 
-当前尚未发布至 npm，请通过源码克隆并链接到 DSH profile（如 `desktop`）：
+### 方式一：通过 npm 直接安装（推荐）
+
+```sh
+dsh plugin --profile desktop add @ander_kim/dsh-agy-acp
+```
+
+### 方式二：通过源码链接安装（开发调试）
 
 ```sh
 git clone git@github.com:MinglvJin/dsh-agy-acp.git
@@ -47,7 +53,7 @@ dsh plugin --profile desktop add link:$(pwd)
 
 > 卸载插件：
 > ```sh
-> dsh plugin --profile desktop remove dsh-agy-acp
+> dsh plugin --profile desktop remove @ander_kim/dsh-agy-acp
 > ```
 
 ## 开发与测试
